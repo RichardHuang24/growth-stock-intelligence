@@ -1,0 +1,32 @@
+watchlist:
+- symbol: NVDA
+  company: NVIDIA Corporation
+  sector: semiconductor
+  thesis_one_liner: AI GPU dominance + data centre infrastructure supercycle
+- symbol: MU
+  company: Micron Technology
+  sector: semiconductor_memory
+  thesis_one_liner: HBM memory demand driven by AI training infrastructure
+- symbol: AVGO
+  company: Broadcom Inc
+  sector: semiconductor
+  thesis_one_liner: AI networking chips + VMware integration driving FCF expansion
+- symbol: NBIS
+  company: Nebius Group
+  sector: ''
+  thesis_one_liner: ''
+trusted_analysts:
+- id: "102135"
+  name: Deep Value Investing
+  style: >
+    Contrarian value investor focused on undervalued companies with strong balance sheets,
+    high FCF yield, and margin of safety. Looks for broad market macro signals and sector
+    rotation opportunities. Pays close attention to macro headwinds and sentiment extremes
+    as buying opportunities.
+settings:
+  weekly_run_day: saturday
+  weekly_run_time: 09:00
+  weekly_run_timezone: America/New_York
+  sa_lookback_days: 30
+  sa_include_buy_ratings: true
+  technical_daily_bars: 60
