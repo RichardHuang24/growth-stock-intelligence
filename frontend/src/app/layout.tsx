@@ -50,6 +50,18 @@ export default function RootLayout({
                 Report
               </Link>
               <Link
+                href="/charts"
+                className="text-[#94A3B8] text-sm hover:text-[#F1F5F9] transition-colors"
+              >
+                Charts
+              </Link>
+              <Link
+                href="/seeking-alpha"
+                className="text-[#94A3B8] text-sm hover:text-[#F1F5F9] transition-colors"
+              >
+                SA Intel
+              </Link>
+              <Link
                 href="/news"
                 className="text-[#94A3B8] text-sm hover:text-[#F1F5F9] transition-colors"
               >

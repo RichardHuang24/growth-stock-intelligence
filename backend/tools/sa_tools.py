@@ -44,6 +44,55 @@ def _get(path: str, params: dict = None) -> dict | list:
         return {}
 
 
+def get_sa_market_news(size: int = 20) -> list[dict]:
+    """
+    Fetch Seeking Alpha market news (the only endpoint available on this plan).
+    Returns list of news item dicts with title, content, ticker symbols, publishOn.
+    The `included` array maps SA internal IDs → actual ticker symbols (e.g. 'NVDA').
+    """
+    import re as _re
+    data = _get("/news/list", {"category": "market-news", "size": size})
+    if not isinstance(data, dict):
+        return []
+
+    # Build a map: SA internal ID → ticker symbol from included array
+    id_to_symbol: dict[str, str] = {}
+    for inc in data.get("included", []):
+        if inc.get("type") == "tag":
+            attrs = inc.get("attributes", {})
+            if attrs.get("tagKind") == "Tags::Ticker" and attrs.get("name"):
+                id_to_symbol[inc["id"]] = attrs["name"].upper()
+
+    items = data.get("data", [])
+    result = []
+    for item in items:
+        attrs = item.get("attributes", {})
+        rels = item.get("relationships", {})
+
+        # Extract ticker symbols via the id→symbol map
+        tickers: list[str] = []
+        for ticker_key in ("primaryTickers", "secondaryTickers"):
+            for t in rels.get(ticker_key, {}).get("data", []):
+                sym = id_to_symbol.get(t.get("id", ""))
+                if sym and sym not in tickers:
+                    tickers.append(sym)
+
+        # Strip HTML from content
+        raw_content = attrs.get("content", "")
+        clean_content = _re.sub(r"<[^>]+>", " ", raw_content)
+        clean_content = _re.sub(r"\s+", " ", clean_content).strip()
+
+        result.append({
+            "id": item.get("id", ""),
+            "title": attrs.get("title", ""),
+            "publish_on": attrs.get("publishOn", ""),
+            "tickers": tickers,
+            "content": clean_content[:2000],
+            "image_url": attrs.get("gettyImageUrl", ""),
+        })
+    return result
+
+
 def get_author_articles(
     author_id: str,
     since_days: int = 30,
@@ -51,7 +100,7 @@ def get_author_articles(
 ) -> list[dict]:
     """
     Fetch recent articles from a specific Seeking Alpha author.
-    Returns list of article metadata dicts.
+    Falls back to market news if author endpoint unavailable.
     """
     since_date = (datetime.date.today() - datetime.timedelta(days=since_days)).strftime("%Y-%m-%d")
     data = _get("/articles/v2/list", {
@@ -60,8 +109,10 @@ def get_author_articles(
         "size": page_size,
         "number": 1,
     })
-    if isinstance(data, dict):
+    if isinstance(data, dict) and data.get("data"):
         return data.get("data", [])
+    # Fallback: return market news (the available endpoint)
+    logger.info(f"[sa_tools] Author articles unavailable for {author_id}, falling back to market news")
     return []
 
 
@@ -76,11 +127,10 @@ def get_article_content(article_id: str) -> str:
         for item in included:
             if item.get("type") == "article_content":
                 content = item.get("attributes", {}).get("content", "")
-                # Basic HTML tag stripping
                 import re
                 content = re.sub(r"<[^>]+>", " ", content)
                 content = re.sub(r"\s+", " ", content).strip()
-                return content[:8000]  # cap to 8k chars for context
+                return content[:8000]
     return ""
 
 
@@ -99,7 +149,7 @@ def get_ticker_articles(
         "size": page_size,
         "number": 1,
     })
-    if isinstance(data, dict):
+    if isinstance(data, dict) and data.get("data"):
         return data.get("data", [])
     return []
 

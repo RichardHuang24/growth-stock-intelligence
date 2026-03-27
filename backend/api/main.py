@@ -399,6 +399,24 @@ async def trigger_scheduler():
     return {"status": "triggered", "message": "Weekly analysis started in background"}
 
 
+@app.get("/api/sa-news")
+async def get_sa_news():
+    """
+    Return latest Seeking Alpha market news items (30 items).
+    Uses the /news/list?category=market-news endpoint.
+    """
+    from tools.sa_tools import get_sa_market_news
+    try:
+        items = get_sa_market_news(size=30)
+        return {
+            "fetched_at": datetime.datetime.now().isoformat(),
+            "count": len(items),
+            "items": items,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"SA news fetch failed: {exc}")
+
+
 @app.get("/api/news")
 async def get_news():
     """
@@ -490,6 +508,8 @@ async def get_dashboard():
             "strong_buy_picks": _latest_state.sa_output.strong_buy_picks if _latest_state.sa_output else [],
             "new_candidates": _latest_state.sa_output.new_candidates if _latest_state.sa_output else [],
             "rating_changes": _latest_state.sa_output.rating_changes if _latest_state.sa_output else [],
+            "watchlist_ratings": _latest_state.sa_output.watchlist_ratings if _latest_state.sa_output else {},
+            "watchlist_thesis_updates": _latest_state.sa_output.watchlist_thesis_updates if _latest_state.sa_output else {},
         },
         "watchlist_cards": watchlist_cards,
     }

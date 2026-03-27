@@ -39,6 +39,23 @@ export interface NewsResponse {
   technology: NewsItem[];
 }
 
+export interface SANewsItem {
+  id: string;
+  title: string;
+  publish_on: string;
+  tickers: string[];
+  content: string;
+  image_url: string;
+  is_watchlist_relevant?: boolean;
+  watchlist_tickers?: string[];
+}
+
+export interface SANewsResponse {
+  fetched_at: string;
+  count: number;
+  items: SANewsItem[];
+}
+
 export interface LiveMarketResponse {
   fetched_at: string;
   spy: { price: number | null; change_1d_pct: number | null };
@@ -193,6 +210,8 @@ export interface DashboardResponse {
     strong_buy_picks: SAOutput["strong_buy_picks"];
     new_candidates: SAOutput["new_candidates"];
     rating_changes: SAOutput["rating_changes"];
+    watchlist_ratings: Record<string, string>;
+    watchlist_thesis_updates: Record<string, string[]>;
   };
   watchlist_cards: WatchlistCard[];
 }

@@ -1,11 +1,18 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import Link from "next/link";
 import MacroStrip from "@/components/MacroStrip";
 import WatchlistCard from "@/components/WatchlistCard";
 import AnalysisProgress from "@/components/AnalysisProgress";
 import { fetchDashboard, fetchWatchlistConfig, updateWatchlist } from "@/lib/api";
 import type { DashboardResponse } from "@/lib/types";
+
+const TradingViewWidget = dynamic(
+  () => import("@/components/TradingViewWidget"),
+  { ssr: false, loading: () => <div className="h-[420px] bg-[#111114] rounded-[6px] animate-pulse" /> }
+);
 
 function CollapsibleSection({
   title,
@@ -381,7 +388,87 @@ export default function DashboardPage() {
               )}
             </div>
 
-            {/* SA highlights */}
+            {/* TradingView Charts Section */}
+            <CollapsibleSection title="TradingView Charts — SPY · QQQ · Watchlist" defaultOpen>
+              <div className="space-y-4">
+                {/* Market tabs */}
+                <div className="flex gap-2 flex-wrap">
+                  {[
+                    { label: "SPY (S&P 500)", sym: "SPY" },
+                    { label: "QQQ (NASDAQ)", sym: "QQQ" },
+                  ].map(({ label, sym }) => (
+                    <span key={sym} className="text-[#94A3B8] text-xs">{label}</span>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <p className="text-[#94A3B8] text-xs mb-2">S&P 500 — SPY</p>
+                    <TradingViewWidget symbol="SPY" interval="D" height={420} showToolbar />
+                  </div>
+                  <div>
+                    <p className="text-[#94A3B8] text-xs mb-2">NASDAQ 100 — QQQ</p>
+                    <TradingViewWidget symbol="QQQ" interval="D" height={420} showToolbar />
+                  </div>
+                </div>
+                {dashboard.watchlist_cards.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {dashboard.watchlist_cards.slice(0, 4).map((card) => (
+                      <div key={card.symbol}>
+                        <p className="text-[#94A3B8] text-xs mb-2">{card.company_name} — {card.symbol}</p>
+                        <TradingViewWidget symbol={card.symbol} interval="D" height={380} showToolbar={false} studies={["RSI@tv-basicstudies", "MACD@tv-basicstudies"]} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="flex justify-end">
+                  <Link
+                    href="/charts"
+                    className="text-[#3B82F6] text-sm hover:underline"
+                  >
+                    Open full charts page with multi-timeframe analysis →
+                  </Link>
+                </div>
+              </div>
+            </CollapsibleSection>
+
+            {/* Seeking Alpha Section */}
+            <CollapsibleSection title="Seeking Alpha — Deep Value Intelligence">
+              <div className="space-y-4">
+                {dashboard.sa_highlights.analyst_consensus ? (
+                  <>
+                    <div className="border border-[#FF6B00]/30 bg-[#FF6B00]/5 rounded p-4">
+                      <p className="text-[#94A3B8] text-xs uppercase tracking-widest mb-2">Deep Value Analysis Consensus</p>
+                      <p className="text-[#F1F5F9] text-sm leading-7">{dashboard.sa_highlights.analyst_consensus}</p>
+                    </div>
+                    {dashboard.sa_highlights.strong_buy_picks.length > 0 && (
+                      <div>
+                        <p className="text-[#94A3B8] text-xs uppercase tracking-widest mb-2">Strong Buy Picks</p>
+                        <ul className="space-y-2">
+                          {dashboard.sa_highlights.strong_buy_picks.map((p, i) => (
+                            <li key={i} className="flex items-start gap-2 text-sm">
+                              <span className="text-green-400 font-bold">{p.symbol}</span>
+                              <span className="text-[#94A3B8]">—</span>
+                              <span className="text-[#F1F5F9]">{p.rationale}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-[#94A3B8] text-sm">
+                    Run Analysis to generate Deep Value insights from Seeking Alpha news.
+                  </p>
+                )}
+                <div className="flex justify-end">
+                  <Link href="/seeking-alpha" className="text-[#FF6B00] text-sm hover:underline">
+                    Open full SA Intelligence page →
+                  </Link>
+                </div>
+              </div>
+            </CollapsibleSection>
+
+            {/* Legacy SA highlights — now replaced by above, keep for new candidates */}
             {dashboard.sa_highlights.analyst_consensus && (
               <CollapsibleSection title="Seeking Alpha Highlights">
                 <p className="text-[#F1F5F9] text-sm leading-7 mb-4">

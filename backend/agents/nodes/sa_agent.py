@@ -1,5 +1,6 @@
 """
-Seeking Alpha Agent — fetch and summarise SA articles using Claude claude-sonnet-4-6.
+Seeking Alpha Agent — fetch SA market news and synthesise through a
+deep-value / contrarian investing lens using GPT-4o-mini.
 """
 from __future__ import annotations
 
@@ -8,16 +9,11 @@ import os
 from pathlib import Path
 
 import yaml
-from tools.llm_utils import call_claude_json, summarise_with_llm
+from tools.llm_utils import call_claude_json
 from loguru import logger
 
 from models.state import AnalysisState, SAOutput
-from tools.sa_tools import (
-    get_author_articles,
-    get_article_content,
-    get_ticker_articles,
-    parse_article_metadata,
-)
+from tools.sa_tools import get_sa_market_news, parse_article_metadata
 
 
 SA_JSON_SCHEMA = {
@@ -82,7 +78,7 @@ SA_JSON_SCHEMA = {
             },
             "analyst_consensus": {
                 "type": "string",
-                "description": "One paragraph summarising the analyst community's view",
+                "description": "2-3 sentence summary of SA market news sentiment and deep-value read",
             },
         },
         "required": [
@@ -100,7 +96,7 @@ SA_JSON_SCHEMA = {
 
 
 def _load_trusted_analysts() -> list[dict]:
-    """Load trusted analyst IDs from watchlist.yaml."""
+    """Load trusted analyst profiles from watchlist.yaml."""
     try:
         config_path = os.getenv(
             "WATCHLIST_CONFIG_PATH",
@@ -114,128 +110,111 @@ def _load_trusted_analysts() -> list[dict]:
         return []
 
 
-def _summarise_article(title: str, content: str, tickers: list[str]) -> str:
-    """Summarise a Seeking Alpha article using OpenAI gpt-4o-mini."""
-    if not content:
-        return f"[No content available for: {title}]"
-    result = summarise_with_llm(title, content, tickers)
-    bullets = "\n".join(f"- {b}" for b in result.get("thesis_bullets", []))
-    return f"Rating: {result.get('rating', 'Not Rated')}\n{bullets}"
-
-
 def sa_node(state: AnalysisState) -> AnalysisState:
     """
-    Fetch Seeking Alpha articles from trusted analysts and watchlist tickers,
-    summarise with Claude, then aggregate into SAOutput via GPT-4o.
+    Fetch Seeking Alpha market news, filter for watchlist tickers,
+    then synthesise through a deep-value investing lens via LLM.
     """
     logger.info("[SAAgent] Starting Seeking Alpha analysis")
 
     try:
         trusted_analysts = _load_trusted_analysts()
-        lookback_days = 30
+        lookback_days = 30  # 1 month
 
-        all_summaries: list[dict] = []
-        articles_processed = 0
+        # ── Fetch SA market news (the available endpoint) ──────────────────
+        logger.info("[SAAgent] Fetching SA market news (1-month window)")
+        news_items = get_sa_market_news(size=40)
+        logger.info(f"[SAAgent] Fetched {len(news_items)} SA news items")
 
-        # Fetch articles from trusted analysts
+        # ── Build article summaries ─────────────────────────────────────────
+        summaries: list[dict] = []
+        watchlist_set = {s.upper() for s in state.watchlist}
+
+        for item in news_items:
+            item_tickers = [t.upper() for t in item.get("tickers", [])]
+            # Tag whether this news item is relevant to our watchlist
+            relevant_tickers = [t for t in item_tickers if t in watchlist_set]
+            summaries.append({
+                "title": item["title"],
+                "publish_on": item["publish_on"],
+                "tickers": item_tickers,
+                "watchlist_tickers": relevant_tickers,
+                "content_snippet": item["content"][:500],
+                "is_watchlist_relevant": bool(relevant_tickers),
+            })
+
+        articles_processed = len(summaries)
+        watchlist_relevant = [s for s in summaries if s["is_watchlist_relevant"]]
+        logger.info(f"[SAAgent] {len(watchlist_relevant)}/{articles_processed} items relevant to watchlist")
+
+        # ── Build analyst style context ─────────────────────────────────────
+        analyst_style_text = ""
         for analyst in trusted_analysts:
-            analyst_id = analyst.get("id", "")
-            analyst_name = analyst.get("name", analyst_id)
-            if not analyst_id:
-                continue
+            name = analyst.get("name", "")
+            style = analyst.get("style", "").strip()
+            if name and style:
+                analyst_style_text += f"\n\n## {name} investing style:\n{style}"
 
-            try:
-                articles = get_author_articles(analyst_id, since_days=lookback_days, page_size=5)
-                logger.info(f"[SAAgent] Fetched {len(articles)} articles from analyst {analyst_name}")
-
-                for article_raw in articles[:3]:  # cap at 3 per analyst
-                    meta = parse_article_metadata(article_raw)
-                    content = get_article_content(meta["id"]) if meta["id"] else ""
-                    summary = _summarise_article(
-                        meta["title"], content, meta["tickers"]
-                    )
-                    all_summaries.append({
-                        "title": meta["title"],
-                        "analyst": analyst_name,
-                        "publish_date": meta["publish_date"],
-                        "tickers": meta["tickers"],
-                        "summary": summary,
-                    })
-                    articles_processed += 1
-            except Exception as e:
-                logger.warning(f"[SAAgent] Error fetching from analyst {analyst_name}: {e}")
-
-        # Fetch articles for watchlist tickers
-        for symbol in state.watchlist:
-            try:
-                ticker_articles = get_ticker_articles(symbol, since_days=lookback_days, page_size=3)
-                for article_raw in ticker_articles[:2]:
-                    meta = parse_article_metadata(article_raw)
-                    # Only summarise if not already covered
-                    if not any(s["title"] == meta["title"] for s in all_summaries):
-                        content = get_article_content(meta["id"]) if meta["id"] else ""
-                        summary = _summarise_article(
-                            meta["title"], content, meta["tickers"] or [symbol]
-                        )
-                        all_summaries.append({
-                            "title": meta["title"],
-                            "analyst": meta.get("author", "SA Author"),
-                            "publish_date": meta["publish_date"],
-                            "tickers": meta["tickers"] or [symbol],
-                            "summary": summary,
-                        })
-                        articles_processed += 1
-            except Exception as e:
-                logger.warning(f"[SAAgent] Error fetching ticker articles for {symbol}: {e}")
-
-        logger.info(f"[SAAgent] Processed {articles_processed} articles total")
-
-        # Aggregate with Claude
+        # ── LLM synthesis ───────────────────────────────────────────────────
         import datetime as _dt
-        context = {
-            "watchlist_symbols": state.watchlist,
-            "articles_processed": articles_processed,
-            "article_summaries": all_summaries,
-        }
-
-        # Build analyst style context for richer prompting
-        analyst_styles = {
-            a.get("name", ""): a.get("style", "")
-            for a in trusted_analysts if a.get("style")
-        }
-        style_context = ""
-        if analyst_styles:
-            style_context = "\n\nKnown analyst investing styles:\n" + "\n".join(
-                f"- {name}: {style.strip()}" for name, style in analyst_styles.items()
-            )
 
         system_prompt = (
-            "You are a senior research analyst aggregating Seeking Alpha article insights. "
-            "Extract ratings, thesis updates, and new investment candidates from the summaries. "
-            f"Be objective and factual. Today's date: {_dt.date.today()}."
-            f"{style_context}\n\n"
-            "Pay special attention to 'Deep Value Investing' articles: capture their contrarian macro views, "
-            "broad market assessments, and sector rotation signals in the analyst_consensus field.\n\n"
-            "You MUST respond with a single valid JSON object only — no markdown, no explanation, no code fences. "
-            "Keys required: articles_processed (number), "
-            "watchlist_ratings (object mapping symbol to rating string like 'strong_buy'/'buy'/'hold'/'sell'), "
-            "watchlist_thesis_updates (object mapping symbol to array of bullet strings), "
-            "strong_buy_picks (array of objects with symbol/analyst/rationale keys), "
-            "new_candidates (array of objects with symbol/thesis/source_article keys), "
-            "rating_changes (array of objects with symbol/from_rating/to_rating/reason keys), "
-            "analyst_consensus (string, 2-3 sentences including Deep Value Investing broad market view if available)."
+            "You are a senior investment analyst with deep expertise in value investing and growth markets. "
+            "You are analysing Seeking Alpha market news through the lens of a DEEP VALUE INVESTOR. "
+            f"Today is {_dt.date.today()}. Lookback window: 30 days (1 month).\n\n"
+            "Deep Value Investing style guide:"
+            f"{analyst_style_text}\n\n"
+            "Key principles to apply:\n"
+            "- Look for contrarian opportunities: stocks punished by short-term news but fundamentally sound\n"
+            "- Identify sentiment extremes (fear/panic = potential opportunity)\n"
+            "- Note earnings beats/misses and whether the market reaction is rational\n"
+            "- Flag any broad market signals (Fed, macro, sector rotation)\n"
+            "- Be disciplined: only flag strong_buy when margin of safety is clear from the news\n\n"
+            "You MUST respond with a single valid JSON object only — no markdown, no code fences.\n"
+            "Required keys:\n"
+            "- articles_processed (integer)\n"
+            "- watchlist_ratings: object mapping each watchlist symbol to one of: "
+            "'strong_buy' | 'buy' | 'hold' | 'sell' | 'strong_sell'\n"
+            "- watchlist_thesis_updates: object mapping each watchlist symbol to array of 2-4 bullet strings "
+            "based on recent SA news\n"
+            "- strong_buy_picks: array of {symbol, analyst, rationale} — only include if clear deep-value case\n"
+            "- new_candidates: array of {symbol, thesis, source_article} — stocks not on watchlist worth watching\n"
+            "- rating_changes: array of {symbol, from_rating, to_rating, reason} — if news changes prior view\n"
+            "- analyst_consensus: 2-3 sentences summarising the broad market news sentiment AND the deep-value "
+            "contrarian read on current market conditions"
         )
+
+        context = {
+            "watchlist_symbols": state.watchlist,
+            "total_sa_news_items": articles_processed,
+            "watchlist_relevant_items": watchlist_relevant[:15],
+            "all_recent_headlines": [s["title"] for s in summaries[:30]],
+            "top_mentioned_tickers": _top_tickers(summaries, top_n=10),
+        }
 
         user_prompt = (
-            f"Here are summaries of recent Seeking Alpha articles:\n\n"
+            f"Here is the latest Seeking Alpha market news (past 30 days):\n\n"
             f"{json.dumps(context, indent=2)}\n\n"
-            "Aggregate these into a structured SAOutput. Return JSON only."
+            f"Watchlist: {state.watchlist}\n\n"
+            "Apply the deep-value investing framework. Flag contrarian opportunities. "
+            "Return structured JSON only."
         )
 
-        data = call_claude_json(system_prompt, user_prompt, temperature=0.2)
+        data = call_claude_json(system_prompt, user_prompt, temperature=0.2, max_tokens=2048)
         data["articles_processed"] = articles_processed
+
+        # Ensure all watchlist symbols have ratings and updates
+        for sym in state.watchlist:
+            if sym not in data.get("watchlist_ratings", {}):
+                data.setdefault("watchlist_ratings", {})[sym] = "hold"
+            if sym not in data.get("watchlist_thesis_updates", {}):
+                data.setdefault("watchlist_thesis_updates", {})[sym] = []
+
         sa_output = SAOutput(**data)
-        logger.info(f"[SAAgent] Complete — {articles_processed} articles, consensus: {sa_output.analyst_consensus[:60]}...")
+        logger.info(
+            f"[SAAgent] Complete — {articles_processed} items, "
+            f"consensus: {sa_output.analyst_consensus[:80]}..."
+        )
 
         return AnalysisState(**{**state.model_dump(), "sa_output": sa_output})
 
@@ -256,3 +235,14 @@ def sa_node(state: AnalysisState) -> AnalysisState:
             "sa_output": fallback,
             "error_log": state.error_log + [msg],
         })
+
+
+def _top_tickers(summaries: list[dict], top_n: int = 10) -> list[dict]:
+    """Count ticker mentions across all news items."""
+    from collections import Counter
+    counts: Counter = Counter()
+    for s in summaries:
+        for t in s.get("tickers", []):
+            if t:
+                counts[t] += 1
+    return [{"symbol": sym, "mentions": cnt} for sym, cnt in counts.most_common(top_n)]

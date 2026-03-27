@@ -8,6 +8,7 @@ import type {
   WatchlistCard,
   NewsResponse,
   LiveMarketResponse,
+  SANewsResponse,
 } from "./types";
 
 const API_BASE =
@@ -272,6 +273,14 @@ export async function updateWatchlist(
 
 export async function fetchNews(): Promise<NewsResponse> {
   return apiFetch("/api/news");
+}
+
+// ---------------------------------------------------------------------------
+// Seeking Alpha news
+// ---------------------------------------------------------------------------
+
+export async function fetchSANews(): Promise<SANewsResponse> {
+  return apiFetch("/api/sa-news");
 }
 
 // ---------------------------------------------------------------------------
