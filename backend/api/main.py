@@ -1,6 +1,12 @@
 """
 FastAPI backend for Growth Stock Intelligence.
 Provides REST endpoints + SSE streaming for the analysis pipeline.
+
+Task 1 additions:
+  - POST /api/analyze          body: { ticker?, mode: "full"|"quick" }  (quick skips SA agent)
+  - GET  /api/analyze/{ticker}/status  SSE per-ticker run status
+  - GET  /api/backtest/{ticker}        stub (implemented in Task 4)
+  - POST /api/chat                     stub (implemented in Task 6)
 """
 from __future__ import annotations
 
@@ -12,13 +18,13 @@ import uuid
 from pathlib import Path
 from typing import AsyncIterator, Optional
 
-# Load .env from the project root (two levels up from this file: backend/api/main.py)
+# Load .env from the project root (two levels up from backend/api/main.py)
 from dotenv import load_dotenv
 _env_path = Path(__file__).parent.parent.parent / ".env"
 if _env_path.exists():
     load_dotenv(_env_path)
 else:
-    load_dotenv()  # fallback to current dir
+    load_dotenv()
 
 import yaml
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -32,6 +38,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from agents.graph import build_graph
 from models.state import AnalysisState
+from core.observability import setup_langsmith, log_run_cost
 
 
 # ---------------------------------------------------------------------------
@@ -40,8 +47,14 @@ from models.state import AnalysisState
 
 app = FastAPI(
     title="Growth Stock Intelligence API",
-    version="1.0.0",
-    description="AI-powered growth stock analysis pipeline",
+    version="2.0.0",
+    description=(
+        "AI-powered growth stock analysis pipeline — 6-agent LangGraph system "
+        "with macro, sector, fundamental, Seeking Alpha, technical, and synthesis agents. "
+        "Includes RAG chatbot (Task 6) and backtesting (Task 4)."
+    ),
+    docs_url="/docs",
+    redoc_url="/redoc",
 )
 
 app.add_middleware(
@@ -52,11 +65,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory storage (production: use Redis / database)
+# ---------------------------------------------------------------------------
+# In-memory store (production: Redis)
+# ---------------------------------------------------------------------------
+
 _latest_state: Optional[AnalysisState] = None
 _last_run_time: Optional[str] = None
 _scheduler: Optional[AsyncIOScheduler] = None
 _graph = None
+
+# Per-ticker run status for /api/analyze/{ticker}/status SSE
+# { ticker: { "run_id": str, "status": str, "agents_done": list, "started_at": str } }
+_ticker_run_status: dict[str, dict] = {}
+
+# Chat session history: { session_id: [{"role": "user"|"assistant", "content": str}] }
+_chat_sessions: dict[str, list[dict]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -88,7 +111,7 @@ def _get_graph():
 
 
 # ---------------------------------------------------------------------------
-# Analysis runner
+# Analysis runner (SSE streaming)
 # ---------------------------------------------------------------------------
 
 async def _run_analysis(
@@ -96,12 +119,23 @@ async def _run_analysis(
     target_symbol: Optional[str] = None,
 ) -> AsyncIterator[dict]:
     """
-    Run the analysis pipeline and yield SSE events as each stage completes.
+    Run the full (or quick) analysis pipeline and yield SSE events per agent.
+    quick mode: skips SA agent, runs macro + sector + fundamental + technical + synthesis.
     """
     global _latest_state, _last_run_time
 
     config_id = str(uuid.uuid4())[:8]
     thread_id = f"run-{datetime.date.today().isoformat()}-{config_id}"
+    started_at = datetime.datetime.now()
+
+    # Update per-ticker status if single-stock run
+    if target_symbol:
+        _ticker_run_status[target_symbol] = {
+            "run_id": thread_id,
+            "status": "running",
+            "agents_done": [],
+            "started_at": started_at.isoformat(),
+        }
 
     initial_state = AnalysisState(
         watchlist=[],
@@ -113,18 +147,14 @@ async def _run_analysis(
 
     graph = _get_graph()
     graph_config = {"configurable": {"thread_id": thread_id}}
-
-    # Track which agents we've already emitted events for
     _emitted: set[str] = set()
 
     try:
-        # Stream graph execution — "values" mode yields full state after each node
         async for event in graph.astream(
             initial_state,
             config=graph_config,
             stream_mode="values",
         ):
-            # Normalise: event may be an AnalysisState or a plain dict
             if isinstance(event, dict):
                 try:
                     node_state = AnalysisState(**event)
@@ -135,45 +165,56 @@ async def _run_analysis(
             else:
                 continue
 
-            # Emit SSE events once per agent as outputs appear
-            if node_state.macro_output and "macro" not in _emitted:
-                _emitted.add("macro")
-                yield {"event": "agent_complete", "agent": "macro", "status": "ok"}
-            if node_state.sector_output and "sector" not in _emitted:
-                _emitted.add("sector")
-                yield {"event": "agent_complete", "agent": "sector", "status": "ok"}
-            if node_state.fundamental_outputs and "fundamental" not in _emitted:
-                _emitted.add("fundamental")
-                yield {"event": "agent_complete", "agent": "fundamental", "status": "ok"}
-            if node_state.sa_output and "sa" not in _emitted:
-                _emitted.add("sa")
-                yield {"event": "agent_complete", "agent": "sa", "status": "ok"}
-            if node_state.technical_outputs and "technical" not in _emitted:
-                _emitted.add("technical")
-                yield {"event": "agent_complete", "agent": "technical", "status": "ok"}
-            if node_state.synthesis_outputs and "synthesis" not in _emitted:
-                _emitted.add("synthesis")
-                yield {"event": "agent_complete", "agent": "synthesis", "status": "ok"}
+            def _emit_agent(key: str, agent: str):
+                if key not in _emitted:
+                    _emitted.add(key)
+                    elapsed_ms = int((datetime.datetime.now() - started_at).total_seconds() * 1000)
+                    if target_symbol:
+                        _ticker_run_status.setdefault(target_symbol, {}).setdefault("agents_done", []).append(agent)
+                    return {"event": "agent_complete", "agent": agent, "status": "done", "elapsed_ms": elapsed_ms}
+                return None
+
+            for check, key, agent in [
+                (node_state.macro_output, "macro", "macro"),
+                (node_state.sector_output, "sector", "sector"),
+                (node_state.fundamental_outputs, "fundamental", "fundamental"),
+                (node_state.sa_output, "sa", "sa"),
+                (node_state.technical_outputs, "technical", "technical"),
+                (node_state.synthesis_outputs, "synthesis", "synthesis"),
+            ]:
+                # Skip SA event entirely in quick mode
+                if key == "sa" and mode == "quick":
+                    continue
+                if check:
+                    ev = _emit_agent(key, agent)
+                    if ev:
+                        yield ev
+
             if node_state.weekly_report_markdown:
                 _latest_state = node_state
 
-        # Get final state
+        # Finalise
         final_state = graph.get_state(graph_config)
         if final_state and final_state.values:
-            _latest_state = final_state.values
-            if hasattr(_latest_state, "model_dump"):
-                pass
-            elif isinstance(_latest_state, dict):
-                _latest_state = AnalysisState(**_latest_state)
+            fs = final_state.values
+            _latest_state = AnalysisState(**fs) if isinstance(fs, dict) else fs
 
         _last_run_time = datetime.datetime.now().isoformat()
 
+        if target_symbol:
+            _ticker_run_status[target_symbol]["status"] = "complete"
+
         report_id = datetime.date.today().isoformat()
         yield {"event": "complete", "report_id": report_id, "run_id": thread_id}
-        logger.info(f"[API] Analysis complete for run {thread_id}")
+        logger.info(f"[API] Analysis complete — run_id={thread_id} mode={mode}")
+
+        # Log LangSmith cost
+        log_run_cost(thread_id)
 
     except Exception as exc:
         logger.error(f"[API] Analysis error: {exc}")
+        if target_symbol:
+            _ticker_run_status[target_symbol]["status"] = "error"
         yield {"event": "error", "message": str(exc), "run_id": thread_id}
 
 
@@ -181,31 +222,20 @@ async def _run_analysis_simple(
     mode: str = "full",
     target_symbol: Optional[str] = None,
 ) -> AnalysisState:
-    """
-    Run analysis synchronously (for non-SSE endpoints).
-    """
+    """Run analysis non-SSE (background / scheduler)."""
     global _latest_state, _last_run_time
 
     config_id = str(uuid.uuid4())[:8]
     thread_id = f"run-{datetime.date.today().isoformat()}-{config_id}"
-
-    initial_state = AnalysisState(
-        watchlist=[],
-        mode=mode,
-        target_symbol=target_symbol,
-    )
+    initial_state = AnalysisState(watchlist=[], mode=mode, target_symbol=target_symbol)
 
     graph = _get_graph()
     graph_config = {"configurable": {"thread_id": thread_id}}
-
     result = await graph.ainvoke(initial_state, config=graph_config)
 
-    if isinstance(result, dict):
-        _latest_state = AnalysisState(**result)
-    else:
-        _latest_state = result
-
+    _latest_state = AnalysisState(**result) if isinstance(result, dict) else result
     _last_run_time = datetime.datetime.now().isoformat()
+    log_run_cost(thread_id)
     return _latest_state
 
 
@@ -227,13 +257,11 @@ def _setup_scheduler():
         run_time = settings.get("weekly_run_time", "09:00")
         run_tz = settings.get("weekly_run_timezone", "America/New_York")
         hour, minute = run_time.split(":")
-
-        day_of_week_map = {
+        day_map = {
             "monday": "mon", "tuesday": "tue", "wednesday": "wed",
             "thursday": "thu", "friday": "fri", "saturday": "sat", "sunday": "sun",
         }
-        dow = day_of_week_map.get(run_day.lower(), "sat")
-
+        dow = day_map.get(run_day.lower(), "sat")
         _scheduler = AsyncIOScheduler(timezone=run_tz)
         _scheduler.add_job(
             _scheduled_weekly_run,
@@ -242,15 +270,16 @@ def _setup_scheduler():
             replace_existing=True,
         )
         _scheduler.start()
-        logger.info(f"[Scheduler] Scheduled weekly run: {run_day} at {run_time} {run_tz}")
+        logger.info(f"[Scheduler] Scheduled: {run_day} at {run_time} {run_tz}")
     except Exception as exc:
         logger.error(f"[Scheduler] Setup failed: {exc}")
 
 
 @app.on_event("startup")
 async def startup():
+    setup_langsmith()          # Task 3: enable LangSmith tracing
     _setup_scheduler()
-    logger.info("[API] Growth Stock Intelligence API started")
+    logger.info("[API] Growth Stock Intelligence API v2 started")
 
 
 @app.on_event("shutdown")
@@ -261,48 +290,237 @@ async def shutdown():
 
 
 # ---------------------------------------------------------------------------
+# Task 1 — Request / Response models
+# ---------------------------------------------------------------------------
+
+class AnalyzeRequest(BaseModel):
+    ticker: Optional[str] = None        # if set, single-stock mode
+    mode: str = "full"                  # "full" | "quick"
+
+
+class ChatRequest(BaseModel):
+    message: str
+    session_id: str
+    ticker_context: Optional[str] = None
+
+
+class WatchlistUpdateRequest(BaseModel):
+    watchlist: list[dict]
+    trusted_analysts: Optional[list[dict]] = None
+    settings: Optional[dict] = None
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
-@app.get("/api/health")
+@app.get("/api/health", tags=["System"])
 async def health_check():
     return {
         "status": "ok",
         "timestamp": datetime.datetime.now().isoformat(),
-        "version": "1.0.0",
+        "version": "2.0.0",
         "has_latest_state": _latest_state is not None,
+        "last_run_time": _last_run_time,
     }
 
 
-@app.post("/api/analyze")
-async def run_full_analysis():
+# ── POST /api/analyze ──────────────────────────────────────────────────────
+
+@app.post("/api/analyze", tags=["Analysis"])
+async def run_full_analysis(body: AnalyzeRequest = Body(default=AnalyzeRequest())):
     """
-    Run full watchlist analysis with SSE streaming.
+    Run watchlist analysis with SSE streaming.
+
+    - `mode=full` (default): all 6 agents — Macro, Sector, Fundamental, SA, Technical, Synthesis
+    - `mode=quick`: skips SA agent — faster, no Seeking Alpha step
+    - `ticker`: if provided, runs single-stock analysis
     """
+    mode = body.mode if body.mode in ("full", "quick") else "full"
+    target = body.ticker.upper() if body.ticker else None
+
     async def event_stream():
-        async for event in _run_analysis(mode="full"):
+        async for event in _run_analysis(mode=mode, target_symbol=target):
             yield json.dumps(event)
 
     return EventSourceResponse(event_stream())
 
 
-@app.post("/api/analyze/{symbol}")
+# ── GET /api/analyze/{ticker}/status ──────────────────────────────────────
+
+@app.get("/api/analyze/{ticker}/status", tags=["Analysis"])
+async def ticker_analysis_status(ticker: str):
+    """
+    SSE endpoint streaming live status for a running single-stock analysis.
+    Yields one JSON event per agent as it completes:
+      {"agent": "macro", "status": "done", "elapsed_ms": 4200}
+    """
+    ticker = ticker.upper()
+
+    async def status_stream():
+        # If there's already a completed/running status for this ticker, stream it
+        prev = _ticker_run_status.get(ticker)
+        if prev:
+            for agent in prev.get("agents_done", []):
+                yield json.dumps({"agent": agent, "status": "done", "elapsed_ms": 0})
+            if prev.get("status") in ("complete", "error"):
+                yield json.dumps({"event": prev["status"], "run_id": prev["run_id"]})
+                return
+
+        # Otherwise kick off a fresh single-stock run and stream it
+        async for event in _run_analysis(mode="full", target_symbol=ticker):
+            yield json.dumps(event)
+            await asyncio.sleep(0)
+
+    return EventSourceResponse(status_stream())
+
+
+# ── POST /api/analyze/{symbol} (existing single-stock shortcut) ───────────
+
+@app.post("/api/analyze/{symbol}", tags=["Analysis"])
 async def run_single_analysis(symbol: str):
-    """
-    Run single-stock analysis with SSE streaming.
-    """
+    """Single-stock analysis (shortcut — equivalent to POST /analyze with ticker=SYMBOL)."""
     symbol = symbol.upper()
 
     async def event_stream():
-        async for event in _run_analysis(mode="single", target_symbol=symbol):
+        async for event in _run_analysis(mode="full", target_symbol=symbol):
             yield json.dumps(event)
 
     return EventSourceResponse(event_stream())
 
 
-@app.get("/api/report/latest")
+# ── GET /api/backtest/{ticker} ────────────────────────────────────────────
+
+@app.get("/api/backtest/{ticker}", tags=["Backtest"])
+async def get_backtest(ticker: str):
+    """
+    Run a 30-day rule-based backtest for the given ticker.
+    Implemented fully in Task 4. Returns a stub until then.
+    """
+    ticker = ticker.upper()
+    try:
+        # Task 4 will replace this import with the real module
+        from evaluation.backtest import run_backtest  # type: ignore
+        result = run_backtest(ticker, period_days=30)
+        return result
+    except ImportError:
+        # Task 4 not yet implemented — return informative stub
+        return JSONResponse(
+            status_code=501,
+            content={
+                "error": "Backtest module not yet implemented (Task 4)",
+                "ticker": ticker,
+                "note": "Will return 30-day signal accuracy, win rate, and avg R/R ratio",
+            },
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail={"error": str(exc), "ticker": ticker})
+
+
+# ── POST /api/chat ────────────────────────────────────────────────────────
+
+@app.post("/api/chat", tags=["Chatbot"])
+async def chat(body: ChatRequest):
+    """
+    RAG-grounded chatbot agent.
+    Uses ChromaDB vector store over stored analysis reports (Task 5 + 6).
+
+    Until Task 6 is implemented, returns a context-aware response based on
+    the latest in-memory analysis state.
+    """
+    session_id = body.session_id or str(uuid.uuid4())
+    message = body.message.strip()
+    ticker_ctx = body.ticker_context.upper() if body.ticker_context else None
+
+    # Store message in session history
+    history = _chat_sessions.setdefault(session_id, [])
+    history.append({"role": "user", "content": message})
+
+    # Try real chatbot agent (Task 6)
+    try:
+        from agents.chatbot_agent import chatbot_agent  # type: ignore
+        response_text, sources, followups = await chatbot_agent(
+            message=message,
+            session_id=session_id,
+            ticker_context=ticker_ctx,
+            history=history,
+        )
+    except ImportError:
+        # Task 6 not yet built — use latest state for a grounded fallback response
+        response_text, sources, followups = _chat_fallback(message, ticker_ctx)
+
+    history.append({"role": "assistant", "content": response_text})
+
+    return {
+        "response": response_text,
+        "sources": sources,
+        "session_id": session_id,
+        "suggested_followups": followups,
+    }
+
+
+def _chat_fallback(message: str, ticker: Optional[str]) -> tuple[str, list, list]:
+    """Fallback chatbot response using latest in-memory analysis state."""
+    if not _latest_state:
+        return (
+            "No analysis has been run yet. Please click 'Run Analysis' on the dashboard first, "
+            "then I can answer questions grounded in the latest data.",
+            [],
+            ["Run analysis first", "What stocks are on the watchlist?"],
+        )
+
+    parts: list[str] = []
+    sources: list[str] = []
+
+    # Macro context
+    if _latest_state.macro_output:
+        m = _latest_state.macro_output
+        parts.append(
+            f"Current macro environment: **{m.environment.upper()}**. "
+            f"SPY is {m.spy_posture.replace('_', ' ')}, VIX regime: {m.vix_regime}. "
+            f"Fed stance: {m.fed_stance}/{m.rate_direction}."
+        )
+        sources.append(f"Macro analysis ({_last_run_time[:10] if _last_run_time else 'latest'})")
+
+    # Ticker-specific context
+    if ticker and _latest_state.synthesis_outputs.get(ticker):
+        s = _latest_state.synthesis_outputs[ticker]
+        parts.append(
+            f"For **{ticker}**: action={s.action}, conviction={s.conviction}. "
+            f"{s.thesis_summary}"
+        )
+        sources.append(f"{ticker} synthesis report")
+    elif ticker:
+        parts.append(f"{ticker} has not been analysed yet — it may not be on the watchlist.")
+
+    # SA context
+    if _latest_state.sa_output:
+        parts.append(f"Seeking Alpha consensus: {_latest_state.sa_output.analyst_consensus[:200]}")
+        sources.append("Seeking Alpha intelligence")
+
+    response = (
+        " ".join(parts) if parts
+        else "I have analysis data available. Please ask about the macro environment, "
+             "a specific stock, sector rotation, or Seeking Alpha signals."
+    )
+
+    followups = [
+        "What is the market outlook?",
+        "Which stocks are strong buys?",
+        "What are the key macro risks?",
+    ]
+    if ticker:
+        followups.insert(0, f"What is the entry zone for {ticker}?")
+
+    return response, sources, followups
+
+
+# ---------------------------------------------------------------------------
+# Existing endpoints (unchanged from v1)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/report/latest", tags=["Reports"])
 async def get_latest_report():
-    """Return the latest weekly report as markdown."""
     if not _latest_state:
         raise HTTPException(status_code=404, detail="No report available yet")
     return {
@@ -314,17 +532,14 @@ async def get_latest_report():
     }
 
 
-@app.get("/api/stock/{symbol}")
+@app.get("/api/stock/{symbol}", tags=["Analysis"])
 async def get_stock_analysis(symbol: str):
-    """Return the latest analysis for a single stock."""
     symbol = symbol.upper()
     if not _latest_state:
         raise HTTPException(status_code=404, detail="No analysis available yet")
-
     synthesis = _latest_state.synthesis_outputs.get(symbol)
     if not synthesis:
         raise HTTPException(status_code=404, detail=f"No analysis for {symbol}")
-
     return {
         "symbol": symbol,
         "generated_at": _last_run_time,
@@ -344,25 +559,16 @@ async def get_stock_analysis(symbol: str):
     }
 
 
-@app.get("/api/watchlist")
+@app.get("/api/watchlist", tags=["Watchlist"])
 async def get_watchlist():
-    """Return the current watchlist configuration."""
     try:
-        config = _load_config()
-        return config
+        return _load_config()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Could not load config: {exc}")
 
 
-class WatchlistUpdateRequest(BaseModel):
-    watchlist: list[dict]
-    trusted_analysts: Optional[list[dict]] = None
-    settings: Optional[dict] = None
-
-
-@app.put("/api/watchlist")
+@app.put("/api/watchlist", tags=["Watchlist"])
 async def update_watchlist(body: WatchlistUpdateRequest):
-    """Update the watchlist configuration."""
     try:
         config = _load_config()
         config["watchlist"] = body.watchlist
@@ -376,15 +582,13 @@ async def update_watchlist(body: WatchlistUpdateRequest):
         raise HTTPException(status_code=500, detail=f"Could not update config: {exc}")
 
 
-@app.get("/api/scheduler/status")
+@app.get("/api/scheduler/status", tags=["System"])
 async def scheduler_status():
-    """Return scheduler status and next/last run times."""
     next_run = None
     if _scheduler and _scheduler.running:
         job = _scheduler.get_job("weekly_analysis")
         if job and job.next_run_time:
             next_run = job.next_run_time.isoformat()
-
     return {
         "scheduler_running": _scheduler is not None and _scheduler.running,
         "next_run_time": next_run,
@@ -392,63 +596,39 @@ async def scheduler_status():
     }
 
 
-@app.post("/api/scheduler/trigger")
+@app.post("/api/scheduler/trigger", tags=["System"])
 async def trigger_scheduler():
-    """Manually trigger the weekly analysis run."""
     asyncio.create_task(_run_analysis_simple(mode="full"))
     return {"status": "triggered", "message": "Weekly analysis started in background"}
 
 
-@app.get("/api/sa-news")
+@app.get("/api/sa-news", tags=["Data"])
 async def get_sa_news():
-    """
-    Return latest Seeking Alpha market news items (30 items).
-    Uses the /news/list?category=market-news endpoint.
-    """
     from tools.sa_tools import get_sa_market_news
     try:
         items = get_sa_market_news(size=30)
-        return {
-            "fetched_at": datetime.datetime.now().isoformat(),
-            "count": len(items),
-            "items": items,
-        }
+        return {"fetched_at": datetime.datetime.now().isoformat(), "count": len(items), "items": items}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"SA news fetch failed: {exc}")
 
 
-@app.get("/api/news")
+@app.get("/api/news", tags=["Data"])
 async def get_news():
-    """
-    Return latest general market and technology news from Finnhub.
-    Does not require a prior analysis run.
-    """
     from tools.finnhub_tools import get_industry_news
     try:
-        general = get_industry_news("general")[:20]
-        technology = get_industry_news("technology")[:20]
         return {
             "fetched_at": datetime.datetime.now().isoformat(),
-            "general": general,
-            "technology": technology,
+            "general": get_industry_news("general")[:20],
+            "technology": get_industry_news("technology")[:20],
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"News fetch failed: {exc}")
 
 
-@app.get("/api/market")
+@app.get("/api/market", tags=["Data"])
 async def get_live_market():
-    """
-    Return live market prices for SPY, QQQ, VIX.
-    Fetches fresh data from yfinance on every call.
-    """
     from tools.yfinance_tools import get_price_history
     try:
-        spy_df = get_price_history("SPY", period="5d", interval="1d")
-        qqq_df = get_price_history("QQQ", period="5d", interval="1d")
-        vix_df = get_price_history("^VIX", period="5d", interval="1d")
-        ndx_df = get_price_history("^NDX", period="5d", interval="1d")
-
         def _pct(df, lookback=2):
             if df.empty or len(df) < lookback:
                 return None
@@ -456,6 +636,11 @@ async def get_live_market():
 
         def _last(df):
             return round(float(df["Close"].iloc[-1]), 2) if not df.empty else None
+
+        spy_df = get_price_history("SPY", period="5d", interval="1d")
+        qqq_df = get_price_history("QQQ", period="5d", interval="1d")
+        vix_df = get_price_history("^VIX", period="5d", interval="1d")
+        ndx_df = get_price_history("^NDX", period="5d", interval="1d")
 
         return {
             "fetched_at": datetime.datetime.now().isoformat(),
@@ -468,11 +653,8 @@ async def get_live_market():
         raise HTTPException(status_code=500, detail=f"Market data fetch failed: {exc}")
 
 
-@app.get("/api/dashboard")
+@app.get("/api/dashboard", tags=["Data"])
 async def get_dashboard():
-    """
-    Return all data needed for the dashboard in a single call.
-    """
     if not _latest_state:
         raise HTTPException(status_code=404, detail="No analysis available yet. Run analysis first.")
 

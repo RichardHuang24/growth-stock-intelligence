@@ -1,6 +1,27 @@
 version: "3.9"
 
 services:
+
+  # ── ChromaDB vector store (Task 5 — RAG) ─────────────────────────────────
+  chromadb:
+    image: chromadb/chroma:latest
+    ports:
+      - "8002:8000"
+    volumes:
+      - ./data/chroma:/chroma/chroma
+    environment:
+      - IS_PERSISTENT=TRUE
+      - PERSIST_DIRECTORY=/chroma/chroma
+      - ANONYMIZED_TELEMETRY=FALSE
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # ── FastAPI backend ────────────────────────────────────────────────────────
   backend:
     build:
       context: ./backend
@@ -11,6 +32,10 @@ services:
       - .env
     volumes:
       - ./backend/config:/app/config
+      - ./data:/app/data
+    depends_on:
+      chromadb:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
@@ -19,6 +44,7 @@ services:
       retries: 3
       start_period: 20s
 
+  # ── Next.js frontend ───────────────────────────────────────────────────────
   frontend:
     build:
       context: ./frontend

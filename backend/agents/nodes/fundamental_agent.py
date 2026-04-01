@@ -9,6 +9,8 @@ import os
 from tools.llm_utils import call_claude_json
 from loguru import logger
 
+from core.observability import traceable
+
 from models.state import AnalysisState, FundamentalOutput
 from tools.yfinance_tools import get_fundamentals, get_quarterly_financials
 from tools.finnhub_tools import get_eps_surprise, get_earnings_calendar, get_price_target
@@ -205,6 +207,7 @@ def _analyse_single_stock(symbol: str, state: AnalysisState) -> FundamentalOutpu
     return FundamentalOutput(**data)
 
 
+@traceable("FundamentalAgent", tags=["layer2", "fundamental"])
 def fundamental_node(state: AnalysisState) -> AnalysisState:
     """
     Run fundamental analysis for all watchlist stocks.

@@ -9,6 +9,7 @@ import os
 from tools.llm_utils import call_claude_json
 from loguru import logger
 
+from core.observability import traceable
 from models.state import AnalysisState, SectorOutput
 from tools.yfinance_tools import get_sector_etf_performance, get_price_history
 from tools.finnhub_tools import get_industry_news
@@ -77,6 +78,7 @@ SECTOR_JSON_SCHEMA = {
 SECTOR_ETFS = ["XLK", "SMH", "SOXX", "XBI", "ARKK", "ARKG", "XLC", "XLRE", "XLF", "XLE", "XLV"]
 
 
+@traceable("SectorAgent", tags=["layer1", "sector"])
 def sector_node(state: AnalysisState) -> AnalysisState:
     """
     Fetch sector ETF performance data and call GPT-4o to produce a SectorOutput.

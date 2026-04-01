@@ -10,6 +10,8 @@ import os
 from tools.llm_utils import call_claude_json
 from loguru import logger
 
+from core.observability import traceable
+
 from models.state import AnalysisState, SynthesisOutput
 
 
@@ -235,6 +237,7 @@ def _synthesise_single_stock(symbol: str, state: AnalysisState) -> SynthesisOutp
     return SynthesisOutput(**data)
 
 
+@traceable("SynthesisAgent", tags=["synthesis"])
 def synthesis_node(state: AnalysisState) -> AnalysisState:
     """
     Run synthesis for all watchlist stocks.

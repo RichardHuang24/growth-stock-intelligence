@@ -9,6 +9,7 @@ import os
 from tools.llm_utils import call_claude_json
 from loguru import logger
 
+from core.observability import traceable
 from models.state import AnalysisState, MacroOutput
 from tools.fred_tools import get_macro_snapshot
 from tools.finnhub_tools import get_economic_calendar, get_industry_news
@@ -79,6 +80,8 @@ MACRO_JSON_SCHEMA = {
 }
 
 
+
+@traceable("MacroAgent", tags=["layer1", "macro"])
 def macro_node(state: AnalysisState) -> AnalysisState:
     """
     Fetch macro data and call GPT-4o to produce a MacroOutput.

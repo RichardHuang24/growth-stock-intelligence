@@ -10,6 +10,8 @@ import pandas as pd
 from tools.llm_utils import call_claude_json
 from loguru import logger
 
+from core.observability import traceable
+
 from models.state import AnalysisState, TechnicalOutput
 from tools.technical_calculator import (
     compute_indicators,
@@ -255,6 +257,7 @@ def _analyse_single_stock(symbol: str, state: AnalysisState) -> TechnicalOutput:
     return TechnicalOutput(**data)
 
 
+@traceable("TechnicalAgent", tags=["layer2", "technical"])
 def technical_node(state: AnalysisState) -> AnalysisState:
     """
     Run technical analysis for all watchlist stocks.

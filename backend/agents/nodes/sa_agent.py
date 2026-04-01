@@ -12,6 +12,7 @@ import yaml
 from tools.llm_utils import call_claude_json
 from loguru import logger
 
+from core.observability import traceable
 from models.state import AnalysisState, SAOutput
 from tools.sa_tools import get_sa_market_news, parse_article_metadata
 
@@ -110,6 +111,7 @@ def _load_trusted_analysts() -> list[dict]:
         return []
 
 
+@traceable("SAAgent", tags=["layer2", "seeking_alpha"])
 def sa_node(state: AnalysisState) -> AnalysisState:
     """
     Fetch Seeking Alpha market news, filter for watchlist tickers,
