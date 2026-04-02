@@ -1,0 +1,273 @@
+{
+  "ticker": "NBIS",
+  "period": "30d",
+  "generated_at": "2026-04-02",
+  "test_window_days": 22,
+  "total_signals": 22,
+  "buy_signals": 0,
+  "sell_signals": 1,
+  "hold_signals": 21,
+  "actionable_signals": 1,
+  "wins": 1,
+  "losses": 0,
+  "neutral": 0,
+  "win_rate": 1.0,
+  "avg_win_pct": -8.0,
+  "avg_loss_pct": 0.0,
+  "avg_rr_ratio": 0.0,
+  "signal_accuracy": 1.0,
+  "best_trade": {
+    "date": "2026-03-16",
+    "signal": "sell",
+    "entry": 129.85,
+    "stop_loss": 123.36,
+    "target": 140.24,
+    "rsi": 68.1,
+    "above_ema200": false,
+    "macd_cross": "none",
+    "outcome": "hit_target",
+    "exit_price": 119.46,
+    "exit_date": "2026-03-17",
+    "pnl_pct": -8.0
+  },
+  "worst_trade": {
+    "date": "2026-03-16",
+    "signal": "sell",
+    "entry": 129.85,
+    "stop_loss": 123.36,
+    "target": 140.24,
+    "rsi": 68.1,
+    "above_ema200": false,
+    "macd_cross": "none",
+    "outcome": "hit_target",
+    "exit_price": 119.46,
+    "exit_date": "2026-03-17",
+    "pnl_pct": -8.0
+  },
+  "trade_log": [
+    {
+      "date": "2026-03-03",
+      "signal": "hold",
+      "entry": 86.8,
+      "stop_loss": 82.46,
+      "target": 93.74,
+      "rsi": 42.5,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-04",
+      "signal": "hold",
+      "entry": 97.78,
+      "stop_loss": 92.89,
+      "target": 105.6,
+      "rsi": 51.4,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-05",
+      "signal": "hold",
+      "entry": 95.65,
+      "stop_loss": 90.87,
+      "target": 103.3,
+      "rsi": 49.8,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-06",
+      "signal": "hold",
+      "entry": 89.33,
+      "stop_loss": 84.86,
+      "target": 96.48,
+      "rsi": 45.3,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-09",
+      "signal": "hold",
+      "entry": 94.94,
+      "stop_loss": 90.19,
+      "target": 102.54,
+      "rsi": 49.7,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-10",
+      "signal": "hold",
+      "entry": 96.43,
+      "stop_loss": 91.61,
+      "target": 104.14,
+      "rsi": 50.8,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-11",
+      "signal": "hold",
+      "entry": 112.0,
+      "stop_loss": 106.4,
+      "target": 120.95,
+      "rsi": 60.7,
+      "above_ema200": false,
+      "macd_cross": "bull"
+    },
+    {
+      "date": "2026-03-12",
+      "signal": "hold",
+      "entry": 108.04,
+      "stop_loss": 102.64,
+      "target": 116.68,
+      "rsi": 57.5,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-13",
+      "signal": "hold",
+      "entry": 112.95,
+      "stop_loss": 107.3,
+      "target": 121.99,
+      "rsi": 60.3,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-16",
+      "signal": "sell",
+      "entry": 129.85,
+      "stop_loss": 123.36,
+      "target": 140.24,
+      "rsi": 68.1,
+      "above_ema200": false,
+      "macd_cross": "none",
+      "outcome": "hit_target",
+      "exit_price": 119.46,
+      "exit_date": "2026-03-17",
+      "pnl_pct": -8.0
+    },
+    {
+      "date": "2026-03-17",
+      "signal": "hold",
+      "entry": 116.33,
+      "stop_loss": 110.51,
+      "target": 125.64,
+      "rsi": 58.3,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-18",
+      "signal": "hold",
+      "entry": 118.56,
+      "stop_loss": 112.63,
+      "target": 128.04,
+      "rsi": 59.3,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-19",
+      "signal": "hold",
+      "entry": 121.52,
+      "stop_loss": 115.44,
+      "target": 131.24,
+      "rsi": 60.7,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-20",
+      "signal": "hold",
+      "entry": 117.62,
+      "stop_loss": 111.74,
+      "target": 127.03,
+      "rsi": 57.9,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-23",
+      "signal": "hold",
+      "entry": 114.15,
+      "stop_loss": 108.44,
+      "target": 123.28,
+      "rsi": 55.4,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-24",
+      "signal": "hold",
+      "entry": 114.91,
+      "stop_loss": 109.16,
+      "target": 124.1,
+      "rsi": 55.9,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-25",
+      "signal": "hold",
+      "entry": 115.09,
+      "stop_loss": 109.34,
+      "target": 124.3,
+      "rsi": 56.0,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-26",
+      "signal": "hold",
+      "entry": 105.97,
+      "stop_loss": 100.67,
+      "target": 114.45,
+      "rsi": 49.2,
+      "above_ema200": false,
+      "macd_cross": "bear"
+    },
+    {
+      "date": "2026-03-27",
+      "signal": "hold",
+      "entry": 100.82,
+      "stop_loss": 95.78,
+      "target": 108.89,
+      "rsi": 45.8,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-30",
+      "signal": "hold",
+      "entry": 92.26,
+      "stop_loss": 87.65,
+      "target": 99.64,
+      "rsi": 40.8,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-03-31",
+      "signal": "hold",
+      "entry": 103.76,
+      "stop_loss": 98.57,
+      "target": 112.06,
+      "rsi": 48.9,
+      "above_ema200": false,
+      "macd_cross": "none"
+    },
+    {
+      "date": "2026-04-01",
+      "signal": "hold",
+      "entry": 101.95,
+      "stop_loss": 96.85,
+      "target": 110.11,
+      "rsi": 47.8,
+      "above_ema200": false,
+      "macd_cross": "none"
+    }
+  ]
+}

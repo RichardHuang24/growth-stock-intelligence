@@ -167,6 +167,72 @@ with st.sidebar:
     st.markdown("[API Docs](http://localhost:8000/docs)")
 
 
+# ── Chart helper ──────────────────────────────────────────────────────────────
+
+def _render_chart(symbol: str, dash: dict) -> None:
+    """Render a Plotly candlestick + EMA + volume chart from technical output."""
+    try:
+        import plotly.graph_objects as go
+        from plotly.subplots import make_subplots
+        import yfinance as yf
+        import pandas as pd
+
+        df = yf.download(symbol, period="60d", interval="1d", auto_adjust=True, progress=False)
+        if df.empty:
+            st.caption(f"No price data available for {symbol}")
+            return
+
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = [c[0] for c in df.columns]
+
+        fig = make_subplots(
+            rows=2, cols=1,
+            shared_xaxes=True,
+            row_heights=[0.75, 0.25],
+            vertical_spacing=0.03,
+        )
+
+        fig.add_trace(go.Candlestick(
+            x=df.index,
+            open=df["Open"], high=df["High"],
+            low=df["Low"], close=df["Close"],
+            name=symbol,
+            increasing_line_color="#22C55E",
+            decreasing_line_color="#EF4444",
+        ), row=1, col=1)
+
+        # EMA lines from technical output if available
+        tech_cards = {c["symbol"]: c for c in dash.get("watchlist_cards", [])}
+        card = tech_cards.get(symbol, {})
+        for ema_label, color in [("ema20", "#60A5FA"), ("ema50", "#FBBF24"), ("ema200", "#A78BFA")]:
+            val = card.get(ema_label)
+            if val:
+                fig.add_hline(y=float(val), line_dash="dot", line_color=color,
+                              annotation_text=ema_label.upper(), row=1, col=1)
+
+        fig.add_trace(go.Bar(
+            x=df.index, y=df["Volume"],
+            name="Volume",
+            marker_color="#27272A",
+        ), row=2, col=1)
+
+        fig.update_layout(
+            height=380,
+            paper_bgcolor="#0A0A0B",
+            plot_bgcolor="#111114",
+            font_color="#F1F5F9",
+            xaxis_rangeslider_visible=False,
+            showlegend=False,
+            margin=dict(l=0, r=0, t=24, b=0),
+        )
+        fig.update_xaxes(gridcolor="#27272A", zeroline=False)
+        fig.update_yaxes(gridcolor="#27272A", zeroline=False)
+
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    except Exception as exc:
+        st.caption(f"Chart error: {exc}")
+
+
 # ── Tabs ──────────────────────────────────────────────────────────────────────
 
 tab1, tab2 = st.tabs(["📊  Stock Analyzer", "💬  Market Chatbot"])
@@ -382,109 +448,6 @@ with tab1:
                         st.markdown(f"{icon} **{sym}**: {rating}")
             else:
                 st.info("Run analysis to see SA intelligence")
-
-
-def _render_chart(symbol: str, dash: dict) -> None:
-    """Render a Plotly candlestick + EMA + volume chart from technical output."""
-    try:
-        import plotly.graph_objects as go
-        from plotly.subplots import make_subplots
-
-        # Fetch technical data from API
-        stock_data = _api_get(f"/api/stock/{symbol}", timeout=5)
-        if not stock_data or not stock_data.get("technical"):
-            st.caption("No chart data — run analysis first")
-            return
-
-        tech = stock_data["technical"]
-        dates     = tech.get("date_labels", [])
-        closes    = tech.get("close_series", [])
-        ema20     = tech.get("ema20_series", [])
-        ema50     = tech.get("ema50_series", [])
-        ema200    = tech.get("ema200_series", [])
-        bb_upper  = tech.get("bb_upper_series", [])
-        bb_lower  = tech.get("bb_lower_series", [])
-        volumes   = tech.get("volume_series", [])
-        rsi_ser   = tech.get("rsi_series", [])
-
-        if not dates or not closes:
-            st.caption("Chart data not available")
-            return
-
-        fig = make_subplots(
-            rows=3, cols=1,
-            shared_xaxes=True,
-            row_heights=[0.55, 0.2, 0.25],
-            vertical_spacing=0.04,
-            subplot_titles=[f"{symbol} Price + EMAs", "Volume", "RSI(14)"],
-        )
-
-        # Price line
-        fig.add_trace(go.Scatter(
-            x=dates, y=closes, name="Close",
-            line=dict(color="#60A5FA", width=2),
-        ), row=1, col=1)
-
-        # EMAs
-        if ema20:
-            fig.add_trace(go.Scatter(x=dates, y=ema20, name="EMA20",
-                line=dict(color="#FBBF24", width=1, dash="dot")), row=1, col=1)
-        if ema50:
-            fig.add_trace(go.Scatter(x=dates, y=ema50, name="EMA50",
-                line=dict(color="#F97316", width=1, dash="dot")), row=1, col=1)
-        if ema200:
-            fig.add_trace(go.Scatter(x=dates, y=ema200, name="EMA200",
-                line=dict(color="#A855F7", width=1.5, dash="dash")), row=1, col=1)
-
-        # Bollinger Bands fill
-        if bb_upper and bb_lower:
-            fig.add_trace(go.Scatter(
-                x=dates + dates[::-1],
-                y=bb_upper + bb_lower[::-1],
-                fill="toself",
-                fillcolor="rgba(100,116,139,0.15)",
-                line=dict(color="rgba(0,0,0,0)"),
-                name="BB Bands",
-                showlegend=True,
-            ), row=1, col=1)
-
-        # Volume bars
-        if volumes:
-            vol_colours = ["#22C55E" if i == 0 or closes[i] >= closes[i - 1] else "#EF4444"
-                           for i in range(len(closes))]
-            fig.add_trace(go.Bar(
-                x=dates, y=volumes, name="Volume",
-                marker_color=vol_colours, opacity=0.7,
-            ), row=2, col=1)
-
-        # RSI
-        if rsi_ser:
-            fig.add_trace(go.Scatter(
-                x=dates, y=rsi_ser, name="RSI",
-                line=dict(color="#34D399", width=1.5),
-            ), row=3, col=1)
-            fig.add_hline(y=70, line_dash="dash", line_color="#EF4444", opacity=0.5, row=3, col=1)
-            fig.add_hline(y=30, line_dash="dash", line_color="#22C55E", opacity=0.5, row=3, col=1)
-
-        fig.update_layout(
-            height=500,
-            paper_bgcolor="#0A0A0B",
-            plot_bgcolor="#111114",
-            font=dict(color="#94A3B8"),
-            legend=dict(bgcolor="#111114", bordercolor="#27272A"),
-            xaxis_rangeslider_visible=False,
-            margin=dict(l=0, r=0, t=30, b=0),
-        )
-        for axis in ["xaxis", "xaxis2", "xaxis3", "yaxis", "yaxis2", "yaxis3"]:
-            fig.update_layout(**{axis: dict(
-                gridcolor="#1E1E24",
-                zerolinecolor="#1E1E24",
-            )})
-
-        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-
-    except Exception as exc:
-        st.caption(f"Chart error: {exc}")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
