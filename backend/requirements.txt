@@ -21,3 +21,7 @@ sse-starlette>=2.0.0
 # Task 5 — RAG vector store
 chromadb>=0.5.0
 openai>=1.0.0
+# Task 6 — Chatbot (openai already above)
+# Task 7 — Streamlit frontend
+streamlit>=1.35.0
+plotly>=5.20.0
