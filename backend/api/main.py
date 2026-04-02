@@ -204,6 +204,10 @@ async def _run_analysis(
         if target_symbol:
             _ticker_run_status[target_symbol]["status"] = "complete"
 
+        # ── Task 5: Auto-ingest into ChromaDB after every completed run ──────
+        if _latest_state:
+            asyncio.create_task(_ingest_async(_latest_state))
+
         report_id = datetime.date.today().isoformat()
         yield {"event": "complete", "report_id": report_id, "run_id": thread_id}
         logger.info(f"[API] Analysis complete — run_id={thread_id} mode={mode}")
@@ -236,7 +240,21 @@ async def _run_analysis_simple(
     _latest_state = AnalysisState(**result) if isinstance(result, dict) else result
     _last_run_time = datetime.datetime.now().isoformat()
     log_run_cost(thread_id)
+    # Auto-ingest into ChromaDB
+    if _latest_state:
+        asyncio.create_task(_ingest_async(_latest_state))
     return _latest_state
+
+
+async def _ingest_async(state: AnalysisState) -> None:
+    """Run RAG ingestion in background without blocking the response stream."""
+    try:
+        from rag.ingestion import ingest_analysis_report
+        loop = asyncio.get_event_loop()
+        count = await loop.run_in_executor(None, ingest_analysis_report, state)
+        logger.info(f"[API] RAG ingestion complete — {count} documents stored")
+    except Exception as exc:
+        logger.warning(f"[API] RAG ingestion skipped: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -446,8 +464,8 @@ async def chat(body: ChatRequest):
             history=history,
         )
     except ImportError:
-        # Task 6 not yet built — use latest state for a grounded fallback response
-        response_text, sources, followups = _chat_fallback(message, ticker_ctx)
+        # Task 6 not yet built — use RAG retrieval + LLM for a grounded response
+        response_text, sources, followups = await _chat_rag_response(message, ticker_ctx, history)
 
     history.append({"role": "assistant", "content": response_text})
 
@@ -457,6 +475,74 @@ async def chat(body: ChatRequest):
         "session_id": session_id,
         "suggested_followups": followups,
     }
+
+
+async def _chat_rag_response(
+    message: str,
+    ticker: Optional[str],
+    history: list[dict],
+) -> tuple[str, list, list]:
+    """
+    RAG-grounded chatbot response.
+    1. Retrieve relevant chunks from ChromaDB
+    2. Build context string
+    3. Call GPT-4o-mini with context + conversation history
+    Falls back to _chat_fallback if ChromaDB or OpenAI unavailable.
+    """
+    try:
+        from rag.retriever import retrieve_relevant_context
+        from rag.context_builder import build_context, extract_source_list
+        from tools.llm_utils import call_claude_json
+
+        chunks = await retrieve_relevant_context(query=message, ticker=ticker, top_k=6)
+
+        if not chunks:
+            # No stored reports yet — fall back
+            return _chat_fallback(message, ticker)
+
+        context_block = build_context(chunks, max_chars=5000)
+        source_list   = extract_source_list(chunks)
+
+        # Build conversation history string (last 6 turns)
+        history_text = ""
+        for turn in history[-6:]:
+            role = "User" if turn["role"] == "user" else "Assistant"
+            history_text += f"{role}: {turn['content']}\n"
+
+        system_prompt = (
+            "You are a professional stock market research assistant with access to a database "
+            "of AI-generated analysis reports covering macro environment, sector rotation, "
+            "fundamental analysis, technical analysis, and Seeking Alpha intelligence.\n\n"
+            "Rules:\n"
+            "- Always ground your answer in the retrieved reports shown in the context below\n"
+            "- Cite your sources: e.g. 'Based on the NVDA technical analysis from 2026-04-02...'\n"
+            "- Be direct and specific — include price levels, percentages, and dates when available\n"
+            "- If data is missing, say so and suggest running a fresh analysis\n"
+            "- For multi-day outlook questions, synthesise macro + technical + synthesis outputs\n"
+            "- Do not hedge every sentence — give a clear directional view\n\n"
+            f"{context_block}"
+        )
+
+        user_prompt = (
+            f"Conversation history:\n{history_text}\n"
+            f"Current question: {message}\n\n"
+            "Answer the question based on the context above. "
+            "Return a JSON object with keys: 'response' (string), 'suggested_followups' (list of 3 strings)."
+        )
+
+        result = call_claude_json(system_prompt, user_prompt, temperature=0.3, max_tokens=1024)
+        response_text = result.get("response", "")
+        followups = result.get("suggested_followups", [
+            "What is the macro outlook?",
+            "Which stocks are strong buys?",
+            "What are the key risks this week?",
+        ])
+
+        return response_text, source_list, followups
+
+    except Exception as exc:
+        logger.warning(f"[Chat] RAG response failed ({exc}) — falling back to state-based response")
+        return _chat_fallback(message, ticker)
 
 
 def _chat_fallback(message: str, ticker: Optional[str]) -> tuple[str, list, list]:
